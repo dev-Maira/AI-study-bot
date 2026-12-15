@@ -117,18 +117,19 @@ async def quiz(
     pdf_file: discord.Attachment | None = None,
     num_questions: app_commands.Range[int, 1, 5] = 3
 ):
-    await interaction.response.defer()
+    # 1. Acknowledge IMMEDIATELY (within 0.1s) so Discord never shows "did not respond"
+    await interaction.response.defer(thinking=True)
 
     combined_notes = notes.strip()
     if pdf_file:
         if not pdf_file.filename.lower().endswith(".pdf"):
-            await interaction.followup.send("Please upload a valid `.pdf` file.")
+            await interaction.edit_original_response(content="Please upload a valid `.pdf` file.")
             return
         pdf_bytes = await pdf_file.read()
         combined_notes = f"{combined_notes}\n{extract_pdf_text(pdf_bytes)}".strip()
 
     if len(combined_notes) < 30:
-        await interaction.followup.send("Provide at least 30 characters of notes or attach a `.pdf`.")
+        await interaction.edit_original_response(content="Provide at least 30 characters of notes or attach a `.pdf`.")
         return
 
     prompt = (
@@ -145,16 +146,15 @@ async def quiz(
             ),
         )
     except Exception as e:
-        await interaction.followup.send(f"AI service is temporarily busy. Please try again in a few seconds. ({e})")
+        await interaction.edit_original_response(content=f"AI service is temporarily busy. Try again in a moment! ({e})")
         return
 
     quiz_data: QuizPayload = response.parsed
 
-    # Send summary first
     summary_text = "**Study Summary:**\n" + "\n".join(f"• {point}" for point in quiz_data.summary)
-    await interaction.followup.send(summary_text)
+    await interaction.edit_original_response(content=summary_text)
 
-    # Send each question as its own interactive embed with A/B/C/D buttons
+    # 3. Send each question card with A/B/C/D buttons
     for idx, q in enumerate(quiz_data.questions, start=1):
         letters = ["A", "B", "C", "D"]
         options_formatted = "\n".join(f"**{letters[i]})** {opt}" for i, opt in enumerate(q.options[:4]))
@@ -165,8 +165,6 @@ async def quiz(
         )
         await interaction.channel.send(embed=embed, view=QuestionView(q))
 
-
-# FEATURE 3: Persistent Server Knowledge Base (/upload_notes + /ask)
 @bot.tree.command(name="upload_notes", description="Save a PDF or text into this server's permanent knowledge base")
 async def upload_notes(
     interaction: discord.Interaction,
