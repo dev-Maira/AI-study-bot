@@ -68,22 +68,28 @@ def extract_pdf_text(pdf_bytes: bytes, max_pages: int = 10) -> str:
 
 # 3. Retry helper using Gemini 3.5 models
 async def generate_with_retry(prompt: str, config=None):
-    # Use valid, active Gemini model IDs
-    models_to_try = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"]
+    models_to_try = [
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+    ]
     last_error = None
 
     for model_name in models_to_try:
-        try:
-            return await ai_client.aio.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=config,
-            )
-        except Exception as e:
-            last_error = e
-            await asyncio.sleep(1)
+        for _ in range(2):
+            try:
+                return await ai_client.aio.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=config,
+                )
+            except Exception as e:
+                last_error = e
+                await asyncio.sleep(3)
 
     raise last_error
+
 
 class StudyBot(commands.Bot):
     def __init__(self):
