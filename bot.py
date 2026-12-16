@@ -54,6 +54,32 @@ logging.basicConfig(
 logger = logging.getLogger("studybot")
 
 
+async def edit_interaction_safely(
+    interaction: discord.Interaction,
+    **kwargs
+):
+    """Edit an acknowledged interaction response without masking Discord API errors."""
+    try:
+        return await interaction.edit_original_response(**kwargs)
+    except discord.NotFound:
+        logger.warning(
+            "Discord interaction response was not found for user %s.",
+            interaction.user.id
+        )
+    except discord.HTTPException as exc:
+        logger.warning(
+            "Discord interaction response edit failed with status %s: %s",
+            exc.status,
+            exc.text
+        )
+    except Exception:
+        logger.exception(
+            "Unexpected error while editing interaction response for user %s.",
+            interaction.user.id
+        )
+    return None
+
+
 # =========================================================
 # GEMINI RESPONSE SCHEMAS
 # =========================================================
@@ -592,11 +618,40 @@ async def quiz(
     difficulty: str = "Medium"
 ):
 
-    # Acknowledge immediately
-    await interaction.response.defer(thinking=True)
+    logger.info(
+        "Quiz interaction received from user %s; guild=%s",
+        interaction.user.id,
+        interaction.guild_id
+    )
 
     try:
+        if not interaction.response.is_done():
+            await interaction.response.defer(thinking=True)
+            logger.info(
+                "Quiz interaction acknowledged for user %s",
+                interaction.user.id
+            )
+        else:
+            logger.warning(
+                "Quiz interaction was already acknowledged for user %s",
+                interaction.user.id
+            )
+    except discord.HTTPException as exc:
+        logger.warning(
+            "Could not acknowledge quiz interaction for user %s: status=%s text=%s",
+            interaction.user.id,
+            exc.status,
+            exc.text
+        )
+        return
+    except Exception:
+        logger.exception(
+            "Unexpected failure while acknowledging quiz interaction for user %s.",
+            interaction.user.id
+        )
+        return
 
+    try:
         difficulty_level = (
             difficulty if difficulty else "Medium"
         )
@@ -607,18 +662,21 @@ async def quiz(
         if pdf_file:
 
             if not pdf_file.filename.lower().endswith(".pdf"):
-                await interaction.edit_original_response(
+                await edit_interaction_safely(
+                    interaction,
                     content="❌ Please upload a valid PDF file."
                 )
                 return
 
             if pdf_file.size > MAX_PDF_SIZE:
-                await interaction.edit_original_response(
+                await edit_interaction_safely(
+                    interaction,
                     content="❌ PDF is too large. Maximum size is 10 MB."
                 )
                 return
 
-            await interaction.edit_original_response(
+            await edit_interaction_safely(
+                interaction,
                 content="📄 Reading your study material..."
             )
 
@@ -635,7 +693,8 @@ async def quiz(
 
         if len(combined_notes) < 30:
 
-            await interaction.edit_original_response(
+            await edit_interaction_safely(
+                interaction,
                 content=(
                     "❌ Please provide at least 30 characters "
                     "of study notes or upload a readable PDF."
@@ -646,7 +705,8 @@ async def quiz(
         combined_notes = combined_notes[:MAX_NOTES_LENGTH]
 
         # Update loading message
-        await interaction.edit_original_response(
+        await edit_interaction_safely(
+            interaction,
             content=(
                 "🧠 **Preparing your quiz...**\n"
                 f"Questions: {num_questions}\n"
@@ -702,13 +762,14 @@ Study material:
             owner_id=interaction.user.id
         )
 
-        await interaction.edit_original_response(
+        message = await edit_interaction_safely(
+            interaction,
             content=None,
             embed=view.create_embed(),
             view=view
         )
 
-        view.message = await interaction.original_response()
+        view.message = message
 
         logger.info(
             "Quiz generated: %s questions for %s",
@@ -720,7 +781,8 @@ Study material:
 
         logger.warning("Quiz validation failed: %s", exc)
 
-        await interaction.edit_original_response(
+        await edit_interaction_safely(
+            interaction,
             content=(
                 "⚠️ I couldn't create a valid quiz from that material. "
                 "Try again with clearer or more detailed notes."
@@ -733,7 +795,8 @@ Study material:
 
         logger.exception("Quiz generation failed")
 
-        await interaction.edit_original_response(
+        await edit_interaction_safely(
+            interaction,
             content=(
                 "❌ Something went wrong while generating your quiz.\n"
                 "Please try again in a moment. If this keeps happening, "
@@ -905,4 +968,5 @@ Student question:
 # RUN BOT
 # =========================================================
 
-bot.run(DISCORD_TOKEN)
+if __name__ == "__main__":
+    bot.run(DISCORD_TOKEN)
