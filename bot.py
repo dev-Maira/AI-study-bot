@@ -1,4 +1,3 @@
-
 import asyncio
 import io
 import os
@@ -35,8 +34,7 @@ if not DISCORD_TOKEN or not GEMINI_API_KEY:
 ai_client = genai.Client(api_key=GEMINI_API_KEY)
 
 MODEL_NAMES = [
-    "gemini-3.8-flash",
-    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite"
 ]
 
 MAX_QUESTIONS = 20
@@ -555,7 +553,7 @@ async def quiz(
     try:
 
         difficulty_level = (
-            difficulty.value if difficulty else "Medium"
+            difficulty if difficulty else "Medium"
         )
 
         combined_notes = notes.strip()
