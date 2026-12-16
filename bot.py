@@ -35,9 +35,8 @@ ai_client = genai.Client(api_key=GEMINI_API_KEY)
 
 MODEL_NAMES = [
     "gemini-3.5-flash-lite",
-    "gemini-3.8-flash"
+    "gemini-3.1-flash-lite",
 ]
-
 MAX_QUESTIONS = 20
 MAX_PDF_SIZE = 10 * 1024 * 1024
 MAX_PDF_PAGES = 25
@@ -108,63 +107,85 @@ def extract_pdf_text(
 # =========================================================
 
 
+
 async def generate_with_retry(prompt: str, config=None):
     last_error = None
-    max_attempts = 3
-    retryable_status_codes = {429, 500, 502, 503, 504}
+    last_status_code = None
+
+    retryable_status_codes = {
+        408, 429, 500, 502, 503, 504, 529
+    }
 
     for model_name in MODEL_NAMES:
-        for attempt in range(1, max_attempts + 1):
-            try:
-                logger.info(
-                    "Generating content with %s (attempt %d/%d)",
-                    model_name, attempt, max_attempts
-                )
+        try:
+            logger.info("Generating content with %s", model_name)
 
-                response = await asyncio.wait_for(
-                    ai_client.aio.models.generate_content(
-                        model=model_name,
-                        contents=prompt,
-                        config=config
-                    ),
-                    timeout=AI_TIMEOUT
-                )
+            response = await asyncio.wait_for(
+                ai_client.aio.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=config
+                ),
+                timeout=90
+            )
 
-                if not response.text and response.parsed is None:
-                    raise ValueError("Gemini returned an empty response.")
+            if not response.text and response.parsed is None:
+                raise ValueError("Gemini returned an empty response.")
 
-                return response
+            logger.info("Successfully generated content with %s", model_name)
+            return response
 
-            except asyncio.TimeoutError as exc:
-                last_error = exc
+        except asyncio.TimeoutError as exc:
+            last_error = exc
+            last_status_code = None
+            logger.warning("%s timed out.", model_name)
+
+        except ValueError as exc:
+            last_error = exc
+            last_status_code = None
+            logger.warning("%s returned an empty response.", model_name)
+
+        except Exception as exc:
+            last_error = exc
+
+            status_code = (
+                getattr(exc, "code", None)
+                or getattr(exc, "status_code", None)
+            )
+
+            last_status_code = status_code
+
+            if status_code == 404:
                 logger.warning(
-                    "%s timed out (attempt %d/%d)",
-                    model_name, attempt, max_attempts
+                    "%s is unavailable for this API key. Trying fallback.",
+                    model_name
                 )
+                continue
 
-            except Exception as exc:
-                last_error = exc
-                status_code = (
-                    getattr(exc, "code", None)
-                    or getattr(exc, "status_code", None)
-                    )
-
-                if status_code not in retryable_status_codes:
-                    logger.exception("%s failed", model_name)
-                    break
-
+            if status_code in retryable_status_codes:
                 logger.warning(
-                    "%s returned HTTP %s (attempt %d/%d)",
-                    model_name, status_code, attempt, max_attempts
+                    "%s failed with HTTP %s. Trying fallback.",
+                    model_name,
+                    status_code
                 )
+                continue
 
-            if attempt < max_attempts:
-                delay = 2 ** attempt
-                logger.info("Retrying in %d seconds...", delay)
-                await asyncio.sleep(delay)
+            logger.exception(
+                "Non-retryable Gemini error with %s",
+                model_name
+            )
+            raise RuntimeError(
+                "Gemini request failed. Check the server logs."
+            ) from exc
 
-    raise RuntimeError("All AI models failed.") from last_error
+    if last_status_code == 404:
+        raise RuntimeError(
+            "None of the configured Gemini models are available."
+        ) from last_error
 
+    raise RuntimeError(
+        "AI is temporarily unavailable. Please try again shortly."
+    ) from last_error
 
 # =========================================================
 # VALIDATE QUIZ
