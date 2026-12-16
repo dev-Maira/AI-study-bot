@@ -34,7 +34,8 @@ if not DISCORD_TOKEN or not GEMINI_API_KEY:
 ai_client = genai.Client(api_key=GEMINI_API_KEY)
 
 MODEL_NAMES = [
-    "gemini-3.5-flash-lite"
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash"
 ]
 
 MAX_QUESTIONS = 20
@@ -143,7 +144,10 @@ async def generate_with_retry(prompt: str, config=None):
 
             except Exception as exc:
                 last_error = exc
-                status_code = getattr(exc, "status_code", None)
+                status_code = (
+                    getattr(exc, "code", None)
+                    or getattr(exc, "status_code", None)
+                    )
 
                 if status_code not in retryable_status_codes:
                     logger.exception("%s failed", model_name)
