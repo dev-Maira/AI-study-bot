@@ -72,6 +72,11 @@ class QuizInteractionTests(unittest.TestCase):
         final_edit = fake_interaction.edit_original_response.await_args_list[-1]
         self.assertIsNotNone(final_edit.kwargs["embed"])
         self.assertIsNotNone(final_edit.kwargs["view"])
+        first_edit = fake_interaction.edit_original_response.await_args_list[0]
+        self.assertEqual(
+            first_edit.kwargs["embed"].title,
+            "Preparing Your Quiz"
+        )
 
     def test_quiz_does_not_defer_twice_when_already_acknowledged(self):
         fake_interaction = FakeInteraction()
@@ -89,7 +94,7 @@ class QuizInteractionTests(unittest.TestCase):
         asyncio.run(run_test())
 
         fake_interaction.response.defer.assert_not_awaited()
-        fake_interaction.edit_original_response.assert_awaited_once()
+        self.assertEqual(fake_interaction.edit_original_response.await_count, 2)
 
 
 if __name__ == "__main__":

@@ -56,25 +56,42 @@ logger = logging.getLogger("studybot")
 
 async def edit_interaction_safely(
     interaction: discord.Interaction,
+    operation: str = "interaction response edit",
     **kwargs
 ):
-    """Edit an acknowledged interaction response without masking Discord API errors."""
+    """Edit an acknowledged interaction response and record Discord API results."""
     try:
-        return await interaction.edit_original_response(**kwargs)
-    except discord.NotFound:
+        message = await interaction.edit_original_response(**kwargs)
+        logger.info(
+            "Discord %s succeeded for user=%s message_id=%s",
+            operation,
+            interaction.user.id,
+            getattr(message, "id", None)
+        )
+        return message
+    except discord.NotFound as exc:
         logger.warning(
-            "Discord interaction response was not found for user %s.",
-            interaction.user.id
+            "Discord %s returned 404 Not Found for user=%s "
+            "discord_code=%s text=%r",
+            operation,
+            interaction.user.id,
+            exc.code,
+            exc.text
         )
     except discord.HTTPException as exc:
         logger.warning(
-            "Discord interaction response edit failed with status %s: %s",
+            "Discord %s failed for user=%s http_status=%s "
+            "discord_code=%s text=%r",
+            operation,
+            interaction.user.id,
             exc.status,
+            exc.code,
             exc.text
         )
     except Exception:
         logger.exception(
-            "Unexpected error while editing interaction response for user %s.",
+            "Unexpected error during Discord %s for user=%s.",
+            operation,
             interaction.user.id
         )
     return None
@@ -94,6 +111,23 @@ class QuizQuestion(BaseModel):
 class QuizPayload(BaseModel):
     summary: list[str]
     questions: list[QuizQuestion]
+
+
+def create_quiz_loading_embed(
+    stage: str,
+    num_questions: int,
+    difficulty: str
+) -> discord.Embed:
+    embed = discord.Embed(
+        title="Preparing Your Quiz",
+        description="StudyBot is analyzing your source material.",
+        color=discord.Color.blurple()
+    )
+    embed.add_field(name="Stage", value=stage, inline=False)
+    embed.add_field(name="Questions", value=str(num_questions), inline=True)
+    embed.add_field(name="Difficulty", value=difficulty, inline=True)
+    embed.set_footer(text="This response will become your interactive quiz.")
+    return embed
 
 
 # =========================================================
@@ -656,6 +690,16 @@ async def quiz(
             difficulty if difficulty else "Medium"
         )
 
+        await edit_interaction_safely(
+            interaction,
+            operation="initial quiz loading response",
+            embed=create_quiz_loading_embed(
+                stage="Analyzing notes" if not pdf_file else "Reading PDF",
+                num_questions=num_questions,
+                difficulty=difficulty_level
+            )
+        )
+
         combined_notes = notes.strip()
 
         # Validate PDF
@@ -675,11 +719,6 @@ async def quiz(
                 )
                 return
 
-            await edit_interaction_safely(
-                interaction,
-                content="📄 Reading your study material..."
-            )
-
             pdf_bytes = await pdf_file.read()
 
             pdf_text = await asyncio.to_thread(
@@ -690,6 +729,16 @@ async def quiz(
             combined_notes = (
                 f"{combined_notes}\n\n{pdf_text}"
             ).strip()
+
+            await edit_interaction_safely(
+                interaction,
+                operation="PDF extraction loading update",
+                embed=create_quiz_loading_embed(
+                    stage="Generating quiz questions",
+                    num_questions=num_questions,
+                    difficulty=difficulty_level
+                )
+            )
 
         if len(combined_notes) < 30:
 
@@ -703,17 +752,6 @@ async def quiz(
             return
 
         combined_notes = combined_notes[:MAX_NOTES_LENGTH]
-
-        # Update loading message
-        await edit_interaction_safely(
-            interaction,
-            content=(
-                "🧠 **Preparing your quiz...**\n"
-                f"Questions: {num_questions}\n"
-                f"Difficulty: {difficulty_level}\n\n"
-                "Please wait while AI analyzes your notes."
-            )
-        )
 
         # Gemini prompt
         prompt = f"""
@@ -762,14 +800,30 @@ Study material:
             owner_id=interaction.user.id
         )
 
+        final_embed = view.create_embed()
+        logger.info(
+            "Preparing final quiz response for user=%s questions=%s "
+            "embed_fields=%s view_components=%s",
+            interaction.user.id,
+            len(quiz_data.questions),
+            len(final_embed.fields),
+            len(view.children)
+        )
+
         message = await edit_interaction_safely(
             interaction,
-            content=None,
-            embed=view.create_embed(),
+            operation="final quiz response edit",
+            embed=final_embed,
             view=view
         )
 
         view.message = message
+
+        if message is None:
+            logger.warning(
+                "Final quiz response was not delivered to Discord for user=%s.",
+                interaction.user.id
+            )
 
         logger.info(
             "Quiz generated: %s questions for %s",
