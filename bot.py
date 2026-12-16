@@ -106,38 +106,58 @@ def extract_pdf_text(
 # GEMINI GENERATION WITH TIMEOUT AND FALLBACK
 # =========================================================
 
-async def generate_with_retry(prompt: str, config=None):
 
+async def generate_with_retry(prompt: str, config=None):
     last_error = None
+    max_attempts = 3
+    retryable_status_codes = {429, 500, 502, 503, 504}
 
     for model_name in MODEL_NAMES:
+        for attempt in range(1, max_attempts + 1):
+            try:
+                logger.info(
+                    "Generating content with %s (attempt %d/%d)",
+                    model_name, attempt, max_attempts
+                )
 
-        try:
-            logger.info("Generating content with %s", model_name)
+                response = await asyncio.wait_for(
+                    ai_client.aio.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                        config=config
+                    ),
+                    timeout=AI_TIMEOUT
+                )
 
-            response = await asyncio.wait_for(
-                ai_client.aio.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config=config
-                ),
-                timeout=AI_TIMEOUT
-            )
+                if not response.text and response.parsed is None:
+                    raise ValueError("Gemini returned an empty response.")
 
-            if not response.text and response.parsed is None:
-                raise ValueError("Gemini returned an empty response.")
+                return response
 
-            return response
+            except asyncio.TimeoutError as exc:
+                last_error = exc
+                logger.warning(
+                    "%s timed out (attempt %d/%d)",
+                    model_name, attempt, max_attempts
+                )
 
-        except asyncio.TimeoutError:
-            last_error = TimeoutError(
-                f"{model_name} exceeded the time limit."
-            )
-            logger.warning("%s timed out", model_name)
+            except Exception as exc:
+                last_error = exc
+                status_code = getattr(exc, "status_code", None)
 
-        except Exception as exc:
-            last_error = exc
-            logger.exception("%s failed", model_name)
+                if status_code not in retryable_status_codes:
+                    logger.exception("%s failed", model_name)
+                    break
+
+                logger.warning(
+                    "%s returned HTTP %s (attempt %d/%d)",
+                    model_name, status_code, attempt, max_attempts
+                )
+
+            if attempt < max_attempts:
+                delay = 2 ** attempt
+                logger.info("Retrying in %d seconds...", delay)
+                await asyncio.sleep(delay)
 
     raise RuntimeError("All AI models failed.") from last_error
 
